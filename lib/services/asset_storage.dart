@@ -60,6 +60,11 @@ class AssetStorage {
 
   // ---------- 密码 ----------
 
+  /// 仅供测试：注入密码存在性/校验结果（跳过 path_provider / dart:io）。
+  static Future<bool> Function()? hasPinOverride;
+  static Future<bool> Function(String pin)? verifyPinOverride;
+  static Future<String> Function()? questionOverride;
+
   static String _obfuscate(String pin) {
     // 简单混淆：非明文存储即可
     final bytes = pin.codeUnits;
@@ -67,6 +72,7 @@ class AssetStorage {
   }
 
   static Future<bool> hasPin() async {
+    if (hasPinOverride != null) return hasPinOverride!();
     try {
       final file = await _pinFile();
       return await file.exists();
@@ -89,6 +95,7 @@ class AssetStorage {
   }
 
   static Future<bool> verifyPin(String pin) async {
+    if (verifyPinOverride != null) return verifyPinOverride!(pin);
     try {
       final file = await _pinFile();
       final map = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
@@ -111,6 +118,7 @@ class AssetStorage {
   }
 
   static Future<String> getQuestion() async {
+    if (questionOverride != null) return questionOverride!();
     try {
       final file = await _pinFile();
       final map = jsonDecode(await file.readAsString()) as Map<String, dynamic>;

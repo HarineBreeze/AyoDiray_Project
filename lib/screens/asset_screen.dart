@@ -276,7 +276,19 @@ class AssetScreenState extends State<AssetScreen> {
 
   /// 打开「资产趋势」（VIP 权益）。点击时重新读取档案判断，避免刚进页面
   /// 时 _isVip 尚未异步加载完成导致误判。测试可通过 loadProfileOverride 注入。
+  ///
+  /// v5.0.25：资产趋势也是资产全景的一部分——若已开启「加密访问」且尚未
+  /// 解锁，先弹密码验证；未通过则不进入（与主页锁态同门槛）。
   Future<void> _openAssetTrend() async {
+    if (_hasPin && !_unlocked) {
+      await _askUnlock();
+      if (!mounted) return;
+      if (!_unlocked) {
+        AppToast.show(context, '请先解锁资产全景');
+        return;
+      }
+      await _load();
+    }
     bool vip = _isVip;
     try {
       final profile = await (widget.loadProfileOverride ?? UserStorage.load)();

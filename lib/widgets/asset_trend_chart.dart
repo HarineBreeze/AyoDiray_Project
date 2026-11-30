@@ -74,7 +74,12 @@ class _AssetTrendChartState extends State<AssetTrendChart> {
 
   List<TrendPoint> get _visible {
     final cutoff = _range.cutoff(DateTime.now());
-    return widget.points.where((p) => !p.time.isBefore(cutoff)).toList();
+    final inRange =
+        widget.points.where((p) => !p.time.isBefore(cutoff)).toList();
+    // v5.0.26：只显示最新的 7 次调整（以天为纬度，同日取最后一次），
+    // 避免点过密；各时间范围下均为「该时段内最新的 7 个日快照点」。
+    if (inRange.length <= 7) return inRange;
+    return inRange.sublist(inRange.length - 7);
   }
 
   @override
@@ -135,7 +140,7 @@ class _AssetTrendChartState extends State<AssetTrendChart> {
                                 _selectedIndex! < points.length)
                               Positioned(
                                 left: _tooltipLeft(
-                                    points[_selectedIndex!], chartWidth),
+                                    _selectedIndex!, chartWidth),
                                 top: 2,
                                 child: _buildTooltip(points[_selectedIndex!]),
                               ),
@@ -187,21 +192,18 @@ class _AssetTrendChartState extends State<AssetTrendChart> {
     );
   }
 
-  /// 根据点击的横坐标，找到时间上最近的点索引。
-  /// 坐标口径与 [_TrendPainter] 一致：leftPad=46 / rightPad=14。
+  /// 根据点击的横坐标，找到等间距分布下最近的点索引。
+  /// 坐标口径与 [_TrendPainter] 一致：leftPad=46 / rightPad=14，
+  /// n 个点按索引均分绘图区，单点时最新节点在最右。
   int _nearestIndex(double dx, double width, List<TrendPoint> pts) {
     final left = _TrendPainter.leftPad;
     final right = width - _TrendPainter.rightPad;
     final plotW = right - left;
-    final first = pts.first.time;
-    final span = pts.last.time.difference(first).inMilliseconds.toDouble();
+    final n = pts.length;
     var best = 0;
     var bestDist = double.infinity;
-    for (var i = 0; i < pts.length; i++) {
-      // v5.0.18：与 painter 的 xOf 口径一致——单点(span<=0)时最新节点在最右。
-      final x = span <= 0
-          ? right
-          : left + pts[i].time.difference(first).inMilliseconds / span * plotW;
+    for (var i = 0; i < n; i++) {
+      final x = n <= 1 ? right : left + i / (n - 1) * plotW;
       final dist = (x - dx).abs();
       if (dist < bestDist) {
         bestDist = dist;
@@ -212,17 +214,14 @@ class _AssetTrendChartState extends State<AssetTrendChart> {
   }
 
   /// tooltip 水平位置：跟随选中点、并夹在图表可视区内。
-  double _tooltipLeft(TrendPoint p, double width) {
+  double _tooltipLeft(int index, double width) {
     const cardW = 156.0;
     final left = _TrendPainter.leftPad;
     final right = width - _TrendPainter.rightPad;
     final plotW = right - left;
-    final first = _visible.first.time;
-    final span = _visible.last.time.difference(first).inMilliseconds.toDouble();
-    // v5.0.18：与 painter 的 xOf 口径一致——单点(span<=0)时节点在最右。
-    final x = span <= 0
-        ? right
-        : left + p.time.difference(first).inMilliseconds / span * plotW;
+    final n = _visible.length;
+    // 与 painter 的等间距口径一致：末点/单点在最右。
+    final x = n <= 1 ? right : left + index / (n - 1) * plotW;
     return (x - cardW / 2).clamp(0.0, (width - cardW).clamp(0.0, double.infinity));
   }
 
@@ -387,16 +386,12 @@ class _TrendPainter extends CustomPainter {
     });
     final step = _niceStep(maxAbs / 4);
     final axisTop = step * 4;
-    final first = points.first.time;
-    final last = points.last.time;
-    final span = last.difference(first).inMilliseconds.toDouble();
 
-    // v5.0.18：最新（时间最晚）的节点始终钉在图表最右侧 right。
-    // span>0 时 last 本就映射到 right（保持不变）；只有一天数据（span<=0）
-    // 时把唯一节点也放最右，避免"最新资产节点跑到最左边"。
-    double xOf(DateTime t) => span <= 0
-        ? right
-        : left + t.difference(first).inMilliseconds / span * plotW;
+    // v5.0.26：打点改为等间距分布——n 个点按索引均分绘图区宽度，
+    // 不再按真实时间间隔拉开（避免相邻两天的点挤在一起）。
+    // 仍保留「最新节点钉在最右」的口径：末点映射 right，单点（n<=1）也在最右。
+    final n = points.length;
+    double xOf(int i) => n <= 1 ? right : left + i / (n - 1) * plotW;
     double yOf(double value) => bottom - (value / axisTop).clamp(0.0, 1.0) * plotH;
 
     // 1) 水平网格 + Y 轴标签
@@ -427,24 +422,29 @@ class _TrendPainter extends CustomPainter {
     _drawStepLine(canvas, points, left, right, xOf, yOf, _kDebtColor,
         (p) => p.totalDebt.abs(), dashed: true);
 
-    // 3) 末端竖直虚线（落到 0 线）+ 三色端点
-    final lx = xOf(last);
+    // 3) 打点：v5.0.26 起中间日子也画三色圆点（最新节点稍大以示强调），
+    //    点击任一点均可查看该日详细数据。
+    for (var i = 0; i < points.length; i++) {
+      final p = points[i];
+      final x = xOf(i);
+      final r = i == points.length - 1 ? 4.5 : 3.0;
+      canvas.drawCircle(
+          Offset(x, yOf(p.totalAssets)), r, Paint()..color = _kAssetColor);
+      canvas.drawCircle(
+          Offset(x, yOf(p.netWorth)), r, Paint()..color = _kNetWorthColor);
+      canvas.drawCircle(
+          Offset(x, yOf(p.totalDebt.abs())), r, Paint()..color = _kDebtColor);
+    }
+
+    // 4) 末端竖直虚线（落到 0 线，仅最新节点）
+    final lx = xOf(points.length - 1);
     final lastPoint = points.last;
     _dashedLine(canvas, Offset(lx, yOf(lastPoint.totalAssets)),
         Offset(lx, bottom), Color(0x806BA7E8));
-    canvas.drawCircle(
-        Offset(lx, yOf(lastPoint.totalAssets)), 4.5,
-        Paint()..color = _kAssetColor);
-    canvas.drawCircle(
-        Offset(lx, yOf(lastPoint.netWorth)), 4.5,
-        Paint()..color = _kNetWorthColor);
-    canvas.drawCircle(
-        Offset(lx, yOf(lastPoint.totalDebt.abs())), 4.5,
-        Paint()..color = _kDebtColor);
 
-    // 4) X 轴两端日期
-    _drawXLabel(canvas, first, left, bottom, TextAlign.left);
-    _drawXLabel(canvas, last, right, bottom, TextAlign.right);
+    // 5) X 轴两端日期（首点 / 最新点）
+    _drawXLabel(canvas, points.first.time, left, bottom, TextAlign.left);
+    _drawXLabel(canvas, points.last.time, right, bottom, TextAlign.right);
   }
 
   void _drawStepLine(
@@ -452,7 +452,7 @@ class _TrendPainter extends CustomPainter {
     List<TrendPoint> pts,
     double left,
     double right,
-    double Function(DateTime) xOf,
+    double Function(int) xOf,
     double Function(double) yOf,
     Color color,
     double Function(TrendPoint) value, {
@@ -461,7 +461,7 @@ class _TrendPainter extends CustomPainter {
     final path = Path();
     path.moveTo(left, yOf(value(pts.first)));
     for (var i = 0; i < pts.length; i++) {
-      final x = xOf(pts[i].time);
+      final x = xOf(i);
       path.lineTo(x, yOf(value(pts[i])));
       if (i < pts.length - 1) {
         path.lineTo(x, yOf(value(pts[i + 1])));
